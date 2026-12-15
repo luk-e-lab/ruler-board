@@ -1,0 +1,11 @@
+{
+  "name": "ruler-local",
+  "plugins": [
+    {
+      "name": "ruler",
+      "source": { "source": "local", "path": "./plugins/ruler" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "ruler": {
+      "command": "node",
+      "args": [
+        "<ruler-board 폴더>/server/mcp.js"
+      ],
+      "env": {
+        "RULER_ACCOUNT": "codex",
+        "RULER_SESSION_AUTO": "codex",
+        "RULER_NO_HTTP": "1"
+      }
+    }
+  }
+}

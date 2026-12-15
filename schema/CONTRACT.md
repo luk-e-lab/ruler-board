@@ -49,9 +49,9 @@
 
 | 필드 | 정하는 법 |
 |---|---|
-| `account` | `CLAUDE_CODE_ACCOUNT_UUID`의 sha1 앞 8자리. 없으면 `local`. **어떤 계정도 쓰기를 막지 않는다** |
-| 표시 이름 | 설정 `accounts`의 별명(키는 UUID 또는 짧은 id). 없으면 `계정 ab12`, `local`은 `기본` |
-| `session` | `CLAUDE_CODE_HOST_SESSION_ID` > `CLAUDE_CODE_SESSION_ID` > 훅은 입력의 `session_id` > 프로세스별 `proc-<pid>-…` |
+| `account` | `RULER_ACCOUNT`가 있으면 그 값(소문자, Codex 플러그인은 `codex`), 없으면 `CLAUDE_CODE_ACCOUNT_UUID`의 sha1 앞 8자리. 없으면 `local`. **어떤 계정도 쓰기를 막지 않는다** |
+| 표시 이름 | 설정 `accounts`의 별명. 키: 짧은 id(8자리)·`local`·`codex`는 그대로, `id:<계정>`은 `RULER_ACCOUNT` 계정, 그 밖은 UUID(짧은 id로 바꿈). 값: 별명 하나 또는 `[표시 별명, 다른 이름…]`(다른 이름도 `to_account`·`account`·`only`/`off`에서 통함). 없으면 `계정 ab12`, `local`은 `기본`, `codex`는 `Codex` |
+| `session` | `CLAUDE_CODE_HOST_SESSION_ID` > `RULER_SESSION`(Codex 훅이 채팅에 맞춰 줌) > `CLAUDE_CODE_SESSION_ID` > 훅은 입력의 `session_id` > `RULER_SESSION_AUTO=<접두어>`면 프로세스마다 `<접두어>-<8hex>`(Codex MCP) > 프로세스별 `proc-<pid>-…` |
 | `pc` | 2번 |
 | 프로젝트 | 도구 인자 `project` > 이 프로세스가 마지막에 쓴 것 > 이 세션이 로그에 마지막으로 쓴 것 > `CLAUDE_PROJECT_DIR`(없으면 cwd)의 폴더 이름 |
 
@@ -62,24 +62,25 @@
 | k | 누가 | 필드 | 효과 |
 |---|---|---|---|
 | `plan` | 도구 | `majors[]`, `note?` | 큰 눈금 제안 → 승인 `A#`(kind=plan). 승인 전엔 반영 안 됨 |
-| `ask` | 도구 | `text`, `target?` | 승인 요청 `A#`. target 눈금은 `approval` |
+| `ask` | 도구 | `text`, `target?`, `to?`, `to_account?`, `to_session?` | 승인 요청 `A#`. target 눈금은 `approval`. `to`가 있으면 사용자 대신 그 에이전트에게 묻는 질문(8번) |
 | `decide` | 도구·웹 | `id`, `ok`, `note?` | 승인·거절. plan 승인이면 큰 눈금 교체(같은 제목은 유지). 웹은 `a: "user(web)"` |
 | `split` | 도구 | `major`, `add[]`, `drop[]` | 작은 눈금 추가/제외. 첫 쪼개기 뒤 추가분은 `grew` |
 | `tick` | 도구 | `id`, `st`, `note?` | 상태 변경. 작은 눈금이 다 끝나면 큰 눈금 자동 완료 |
-| `handoff` | 도구·훅 | `to`, `from?`, `note?`, `via` | 관계도 화살표. `via`: `ruler`/`message`/`session`/`agent` |
+| `handoff` | 도구·훅 | `to`, `from?`, `note?`, `via`, `to_account?`, `to_session?` | 관계도 화살표. `via`: `ruler`/`message`/`session`/`agent`. `via: ruler`는 프로젝트에 `H#`로 남고 받는 세션에 전달(8번) |
 | `bind` | 도구 | `major?`, `cwd?` | 선택. 세션 ↔ 이름·프로젝트·큰 눈금 |
 | `hplan` | 훅 | `items[]` 또는 `advance`/`done[]`/`start`/`wrap` | 세션 작업 목록 → bind된 큰 눈금의 작은 눈금으로 동기화 |
 | `hook` | 훅 | `ev`, `tool?`, `info?`, `cwd?`, `notable?` | 활동 표시. 피드에는 `notable`만 |
-| `deliv` | 훅 | `p`, `id` | 웹 결정을 요청 세션에 전달했음(한 번만) |
+| `deliv` | 훅 | `p`, `id` | 전달했음(한 번만). `id`: `A#` 결정, `A#:to` 받은 질문, `H#` 받은 일 |
 
 상태: `wait` `doing` `done` `blocked` `approval` (+ 작은 눈금 `dropped`).
-id: 큰 눈금 `M1…`, 작은 눈금 `M1.1…`, 승인 `A1…` — 프로젝트 안 순번, 재사용 안 함.
+id: 큰 눈금 `M1…`, 작은 눈금 `M1.1…`, 승인 `A1…`, 넘긴 일 `H1…` — 프로젝트 안 순번, 재사용 안 함.
 
 ## 5. 상태 (`GET /api/state`)
 
 ```
 { projects: { <id>: { id, majors[{id,title,st,minors[{id,title,st,agent,account,session}],total,done,grew}],
-                      approvals[{id,kind,text,st,agent,account,session,...}], pending, cur, updated, proposed } },
+                      approvals[{id,kind,text,st,agent,account,session,to?,toAccount?,toSession?,by?,byAccount?,...}],
+                      handoffs[{id,from,account,session,to,toAccount,toSession,note,t}], pending, cur, updated, proposed } },
   sessions: { <id>: { id, account, pc, agent?, project?, major?, cwd?, plan? } },
   agents:   { <name>: { name, account, pc, seen, tool, project, sessions[] } },
   accounts: { <id>: { id, name, seen } },
@@ -100,11 +101,11 @@ id: 큰 눈금 `M1…`, 작은 눈금 `M1.1…`, 승인 `A1…` — 프로젝트
 | `ruler_plan` | `majors[]` | `project`, `agent`, `note` | `A# 승인대기 (<프로젝트>)` |
 | `ruler_split` | `major` | `add[]`, `drop[]` | `M1: M1.1,M1.2…` |
 | `ruler_tick` | `id`, `st` | `note` | `ok M1 2/3 doing` — 작은 눈금 `doing`이면 `여기서 일하는 다른 세션: …`(같은 프로젝트, 다른 세션·계정) |
-| `ruler_ask` | `text` | `target` | `A# 승인대기 (…)` |
-| `ruler_decide` | `id`, `ok` | `note` | `ok` — 사용자가 채팅에서 답했을 때만 |
-| `ruler_handoff` | `to` | `note` | `ok` |
+| `ruler_ask` | `text` | `target`, `to`, `to_account`, `to_session` | `A# 승인대기 (…)` (+ `→ <계정> <세션>` 또는 전달 안 되는 사유) |
+| `ruler_decide` | `id`, `ok` | `note` | `ok` — 사용자 요청은 사용자가 채팅에서 답했을 때만, 나에게 온 질문은 내가 답할 때 |
+| `ruler_handoff` | `to` | `note`, `to_account`, `to_session` | `ok H# (…)` (+ `→ <계정> <세션>` 또는 사유) |
 | `ruler_bind` | — | `project`, `agent`, `major` | `ok <프로젝트> …` — 선택 |
-| `ruler_status` | — | `project`, `all`, `account`(id 또는 별명) | 요약 텍스트 |
+| `ruler_status` | — | `project`, `all`, `account`(id 또는 별명), `id`(A#) | 요약 텍스트. `id`면 그 승인의 상태·메모 |
 
 `project`·`agent`는 한 번 주면 그 프로세스가 기억한다.
 
@@ -112,6 +113,18 @@ id: 큰 눈금 `M1…`, 작은 눈금 `M1.1…`, 승인 `A1…` — 프로젝트
 
 - 플러그인 `hooks/hooks.json`: `SessionStart`, `UserPromptSubmit`, `PostToolUse`(`*`), `Stop`, `SubagentStop` → `node hooks/hook.js`.
 - 훅은 자기 PC 조각에 append만 하고 항상 exit 0. stdout은 비운다.
-- 예외: 웹에서 결정된 승인은 요청한 세션(같은 `session`, 또는 서버가 `proc-…`였다면 같은 계정·같은 프로젝트 세션)의 다음 `PostToolUse`/`UserPromptSubmit`에서
-  `hookSpecificOutput.additionalContext`로 `ruler: <p> A# 승인됨|거절됨 — 메모`를 한 번만 넣고 `deliv`를 쓴다.
+- 예외(전달): 받는 세션의 다음 `PostToolUse`/`UserPromptSubmit`에서 `hookSpecificOutput.additionalContext`로 한 줄씩 한 번만 넣는다. 8번.
+  순서: 항목별 잠금(`<home>/deliv-lock/`) → 출력 → `deliv` → 잠금 해제. 출력이 실패하면 `deliv`가 없어 다음 훅이 다시 보낸다.
 - `mcp__…ruler…__ruler_*` 도구 호출은 서버가 이미 기록하므로 훅은 쓰지 않는다.
+
+## 8. 전달 (같은 PC의 다른 계정 사이 포함)
+
+메시지 도구가 계정을 넘지 못하므로 로그가 우편함 역할을 한다. 받는 쪽 = **프로젝트 + 계정 + 세션.**
+
+1. 결정 → 요청한 세션: 웹의 사용자 결정, 또는 `to`로 물은 질문에 받는 쪽이 `ruler_decide`한 답. `ruler: <p> A# 승인됨|거절됨 [(<계정> <답한 이름>)] — 메모`. 서버가 `proc-…`였다면 같은 계정·같은 프로젝트 세션.
+2. 받은 질문: `ruler: <p> A# 질문 ← <계정> <이름>: <내용> — 답: ruler_decide(...)` (`deliv` `A#:to`).
+3. 받은 일: `ruler: <p> H# 받은 일 ← <계정> <이름>: <메모>` (`deliv` `H#`).
+4. 주소 풀기(보내는 도구): `to`가 세션 id이거나 `to_session`이면 그 세션. 이름이면 그 프로젝트에서 그 이름인 세션(`to_account`를 주면 그 계정 안에서) — 하나면 `to_session`·`to_account`를 채운다. 둘 이상이면 **아무도 받지 않고** 답에 후보 세션 id. 아직 없으면 `to_account`를 줄 때만 남겨 두고, 그 이름(또는 `to`가 계정이면 그 계정)의 세션이 그 프로젝트에 하나가 되는 순간 그 세션이 받는다. `to_account`도 없으면 화살표만.
+5. 받는 세션의 프로젝트 = `ruler_bind`의 `project`, 없으면 그 세션 작업 폴더 이름(3번). 보낸 세션 자신, 다른 프로젝트, 다른 계정은 받지 않는다.
+6. Codex(`plugins/ruler/`, 계정 `codex`): 참여한 채팅(`ruler_bind` 결과로 채팅 ↔ 세션 키를 이음)만 기록. 질문 본문 저장 안 함. 자동 알림은 기본 꺼짐(`RULER_CODEX_NOTIFY=1` 또는 `<home>/codex-notify.on`), 켜면 1번 결정만 `ruler: <p> A# 승인됨|거절됨`(메모 없음). 꺼져 있으면 `ruler_status({project, id})`.
+7. 시험: `test/cross.js`, `test/codex.js` (`npm test`).

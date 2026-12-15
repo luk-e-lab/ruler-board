@@ -54,7 +54,7 @@ claude plugin install ruler-board@ruler-board
   "home": "D:/OneDrive/ruler",
   "pc": "desk",
   "port": 47810,
-  "accounts": { "<계정 UUID 또는 짧은 id>": "개인" }
+  "accounts": { "<계정 UUID 또는 짧은 id>": "개인", "<다른 계정>": ["회사", "work"], "codex": "Codex 별명" }
 }
 ```
 
@@ -63,7 +63,7 @@ claude plugin install ruler-board@ruler-board
 | `home` | 데이터 폴더. 환경 변수 `RULER_HOME`이 우선 | 설정 폴더 자체 |
 | `pc` | 이 PC 이름(로그 조각 파일 이름). `RULER_PC`가 우선 | 컴퓨터 이름 |
 | `port` | 진행판 선호 포트. 쓰이고 있으면 다음 빈 포트로. `RULER_PORT`가 우선 | `47810` |
-| `accounts` | 계정 별명. 키는 `CLAUDE_CODE_ACCOUNT_UUID` 또는 진행판에 보이는 짧은 id(8자리) | `계정 ab12` |
+| `accounts` | 계정 별명. 키는 `CLAUDE_CODE_ACCOUNT_UUID`, 진행판에 보이는 짧은 id(8자리), `codex`(Codex 플러그인), 또는 `id:<계정>`(`RULER_ACCOUNT`로 정한 다른 계정). 값은 별명 하나 또는 `[표시 별명, 다른 이름…]` — 다른 이름도 `to_account`·`ruler_status`·`only`/`off`에서 통함 | `계정 ab12` |
 | `only` | 이 계정들만 기록(별명·짧은 id·UUID 목록). 나머지 계정은 꺼짐 | 없음(전부 기록) |
 | `off` | 이 계정들은 기록 안 함. `only`가 있으면 `only`가 우선 | 없음 |
 
@@ -76,6 +76,8 @@ claude plugin install ruler-board@ruler-board
 - `project`를 안 주면 현재 폴더 이름이 프로젝트입니다. `ruler_bind`는 선택(표시 이름·맡은 큰 눈금 연결).
 - `ruler_tick`으로 작은 눈금을 시작하면, 같은 프로젝트에서 일하는 다른 세션(다른 계정 포함)이 답에 붙습니다.
 - `ruler_status({account: "개인"})`로 특정 계정 것만 볼 수 있습니다.
+- **다른 세션에 일 넘기기·묻기(다른 계정이어도):** `ruler_handoff({to: "<이름>", note})`, `ruler_ask({to: "<이름>", text})`. 받는 세션이 같은 프로젝트에 있으면 그 세션의 다음 도구 호출 때 한 줄로 한 번 들어가고, 질문의 답(`ruler_decide`)은 물은 세션에만 돌아옵니다. 같은 이름이 둘이면 `to_session`으로 지정, 상대가 아직 없으면 `to_account`를 주면 나중에 전달됩니다. 계약 8번.
+- **Codex:** `plugins/ruler/`(Codex 플러그인, 계정 `codex`)가 같은 보드에 씁니다. 설치 전에 `node plugins/ruler/set-paths.js`로 설정 파일의 경로를 이 저장소 위치로 맞춥니다. 사용법은 `plugins/ruler/skills/ruler-board/SKILL.md`, 동작은 계약 8번.
 
 진행판은 계정이 2개 이상일 때만 계정 칩·필터를, PC가 2대 이상일 때만 PC 이름을 보여 줍니다.
 
@@ -101,7 +103,7 @@ Ruler.block('mine', {
 ## 개발
 
 ```
-npm test            # 스모크(설정 없음·두 계정·두 PC·옛 로그) + 통합 데모, 네트워크 없음
+npm test            # 스모크(설정 없음·두 계정·두 PC·옛 로그) + 계정 사이 전달 + Codex 어댑터 + 통합 데모, 네트워크 없음
 npm run demo:keep   # 두 계정 데모를 띄워 두고 http://127.0.0.1:47806 에서 보기
 ```
 

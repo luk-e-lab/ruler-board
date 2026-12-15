@@ -1,0 +1,11 @@
+{
+  "name": "ruler",
+  "version": "0.2.0",
+  "description": "Claude와 Codex가 함께 쓰는 룰러보드(ruler-board lite와 같은 보드). 진행 기록, 상대 진행 확인, 사용자 승인 알림.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "룰러보드"
+  }
+}

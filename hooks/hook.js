@@ -7,12 +7,14 @@ const path = require('path');
 
 const cut = (s, n) => (s == null ? '' : String(s).replace(/\s+/g, ' ').slice(0, n));
 
-function events(h) {
+// opts.prompt === false: 질문 본문을 남기지 않는다(Codex 기본)
+function events(h, opts) {
+  opts = opts || {};
   const ev = h.hook_event_name;
   const tool = h.tool_name || '';
   const inp = h.tool_input || {};
   if (ev === 'SessionStart') return [{ k: 'hook', ev, info: `${h.source || ''} ${path.basename(h.cwd || '')}`.trim(), cwd: h.cwd || undefined, notable: true }];
-  if (ev === 'UserPromptSubmit') return [{ k: 'hook', ev, info: cut(h.prompt, 60), notable: true }];
+  if (ev === 'UserPromptSubmit') return [{ k: 'hook', ev, info: opts.prompt === false ? '질문' : cut(h.prompt, 60), notable: true }];
   if (ev === 'Stop' || ev === 'SubagentStop') return [{ k: 'hook', ev, info: ev === 'Stop' ? '턴 종료' : '서브에이전트 종료', notable: true }];
   if (ev !== 'PostToolUse') return [{ k: 'hook', ev, tool: tool || undefined, notable: true }];
 
@@ -33,34 +35,109 @@ function events(h) {
   return [{ k: 'hook', ev, tool }]; // 마지막 활동 표시만(피드에는 안 띄움)
 }
 
-// 웹에서 사용자가 결정한 승인을 요청한 세션에게 한 번만 전달
-function deliver(store, ev) {
-  if (ev !== 'PostToolUse' && ev !== 'UserPromptSubmit') return;
-  const { session, account } = store.identity();
-  const S = store.state();
-  const here = (S.sessions[session] || {}).project;
-  // 서버가 세션 id를 못 받은 경우(proc-…): 같은 계정·같은 프로젝트 세션에 전달
-  const mine = (a, P) => a.session === session || (/^proc-/.test(a.session || '') && a.account === account && P.id === here);
-  const delivered = new Set(store.readEvents().filter((e) => e.k === 'deliv').map((e) => e.p + '/' + e.id));
-  const msgs = [];
-  for (const P of Object.values(S.projects)) for (const a of P.approvals) {
-    if (a.st !== 'pending' && a.by === 'user(web)' && mine(a, P) && !delivered.has(P.id + '/' + a.id)) {
-      store.append({ k: 'deliv', p: P.id, id: a.id });
-      msgs.push(`ruler: ${P.id} ${a.id} ${a.st === 'ok' ? '승인됨' : '거절됨'}${a.note ? ' — ' + a.note : ''}`);
+// ---------- 전달(훅 출력 additionalContext, 받는 세션에 한 번) ----------
+// 순서: 잠금(같은 것을 두 훅이 동시에 내보내지 않게) → 출력 → deliv 기록 → 잠금 해제.
+// 출력이 실패하면 deliv를 남기지 않고 잠금을 풀어 다음 훅이 다시 보낸다. deliv id: 결정 A#, 받은 질문 A#:to, 받은 일 H#
+const STALE_MS = 60 * 1000;   // 출력 뒤 deliv를 남기기 전에 죽은 훅의 잠금은 1분 뒤 다시 시도(유실보다 중복)
+const keyOf = (p, id) => p + '/' + id;
+function lockFile(store, k) { return path.join(store.HOME, 'deliv-lock', encodeURIComponent(k).replace(/%/g, '_')); }
+function lock(store, k) {
+  const f = lockFile(store, k);
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  for (let i = 0; i < 2; i++) {
+    try { fs.closeSync(fs.openSync(f, 'wx')); return true; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (Date.now() - fs.statSync(f).mtimeMs < STALE_MS) return false; fs.unlinkSync(f); } catch { return false; }
     }
   }
-  if (msgs.length) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: ev, additionalContext: msgs.join('\n') } }));
+  return false;
+}
+const unlock = (store, k) => { try { fs.unlinkSync(lockFile(store, k)); } catch {} };
+const deliveredKeys = (store) => new Set(store.readEvents().filter((e) => e.k === 'deliv').map((e) => keyOf(e.p, e.id)));
+
+// items: [{ p, id, line }]. 내보낸 건수를 돌려준다.
+function deliverItems(store, evName, items) {
+  if (evName !== 'PostToolUse' && evName !== 'UserPromptSubmit') return 0;
+  let done = deliveredKeys(store);
+  const mine = items.filter((x) => !done.has(keyOf(x.p, x.id)) && lock(store, keyOf(x.p, x.id)));
+  if (!mine.length) return 0;
+  done = deliveredKeys(store);   // 잠금을 얻는 사이 다른 훅이 끝냈을 수 있다
+  const out = mine.filter((x) => { if (done.has(keyOf(x.p, x.id))) { unlock(store, keyOf(x.p, x.id)); return false; } return true; });
+  if (!out.length) return 0;
+  try {
+    if (process.env.RULER_HOOK_FAIL_OUTPUT === '1') throw new Error('시험용 출력 실패');
+    fs.writeSync(1, JSON.stringify({ hookSpecificOutput: { hookEventName: evName, additionalContext: out.map((x) => x.line).join('\n') } }));
+  } catch (e) {
+    for (const x of out) unlock(store, keyOf(x.p, x.id));
+    throw e;
+  }
+  for (const x of out) { store.append({ k: 'deliv', p: x.p, id: x.id }); unlock(store, keyOf(x.p, x.id)); }
+  return out.length;
 }
 
-let store;
-try {
-  const h = JSON.parse(fs.readFileSync(0, 'utf8'));
-  if (!process.env.CLAUDE_CODE_HOST_SESSION_ID && !process.env.CLAUDE_CODE_SESSION_ID && h.session_id) process.env.CLAUDE_CODE_SESSION_ID = h.session_id;
-  store = require('../server/store');
-  if (store.muted()) process.exit(0); // 이 계정은 꺼 둠(config only/off): 아무것도 안 씀
-  for (const e of events(h)) store.append(e);
-  deliver(store, h.hook_event_name);
-} catch (e) {
+// 결정 전달(웹의 사용자 결정, 또는 다른 에이전트에게 물은 질문의 답). pick(P, a): 이 수신자 것인지. fmt(P, a): 한 줄. (Codex 어댑터가 씀)
+function deliver(store, evName, pick, fmt) {
+  if (evName !== 'PostToolUse' && evName !== 'UserPromptSubmit') return 0;
+  const items = [];
+  for (const P of Object.values(store.state().projects)) for (const a of P.approvals)
+    if (a.st !== 'pending' && (a.by === 'user(web)' || a.to) && pick(P, a)) items.push({ p: P.id, id: a.id, line: fmt(P, a) });
+  return deliverItems(store, evName, items);
+}
+
+// 이 세션이 받는 쪽인지: 프로젝트 + 계정 + 세션. 세션이 안 적혀 있으면 이름(계정 이름이면 계정 전체)이
+// 그 프로젝트·계정에서 세션 하나로만 정해질 때 그 세션.
+function addressedTo(S, P, x, me) {
+  if (!x.toAccount || x.toAccount !== me.account) return false;
+  if (x.session && x.session === me.session) return false;   // 보낸 세션 자신은 아님
+  const mine = S.sessions[me.session];
+  const inP = (s) => s.project === P.id || s.lastP === P.id;   // bind한 프로젝트, 또는 마지막으로 기록한 프로젝트
+  if (!mine || !inP(mine)) return false;
+  if (x.toSession) return x.toSession === me.session;
+  const cands = Object.values(S.sessions).filter((s) => inP(s) && s.account === x.toAccount && s.id !== x.session
+    && (x.to === x.toAccount || (s.agent || S.alias(s.id)) === x.to));
+  return cands.length === 1 && cands[0].id === me.session;
+}
+
+// Claude 세션: ① 내가 요청한 것의 결정 ② 나에게 온 질문 ③ 나에게 넘어온 일. 같은 PC의 다른 계정 사이에서도.
+function deliverClaude(store, evName) {
+  if (evName !== 'PostToolUse' && evName !== 'UserPromptSubmit') return 0;
+  const me = store.identity();
+  const S = store.state();
+  const here = (S.sessions[me.session] || {}).project;
+  // 서버가 세션 id를 못 받은 경우(proc-…): 같은 계정·같은 프로젝트 요청을 이 세션 것으로 본다
+  const mineReq = (a, P) => a.session === me.session || (/^proc-/.test(a.session || '') && a.account === me.account && P.id === here);
+  const who = (x) => `${store.accountName(x.account || '?')} ${x.agent || x.from || '?'}`;
+  const items = [];
+  for (const P of Object.values(S.projects)) {
+    for (const a of P.approvals) {
+      if (a.st !== 'pending' && (a.by === 'user(web)' || a.to) && mineReq(a, P))
+        items.push({ p: P.id, id: a.id, line: `ruler: ${P.id} ${a.id} ${a.st === 'ok' ? '승인됨' : '거절됨'}${a.to ? ` (${store.accountName(a.byAccount || '?')} ${a.by})` : ''}${a.note ? ' — ' + a.note : ''}` });
+      if (a.st === 'pending' && a.to && addressedTo(S, P, a, me))
+        items.push({ p: P.id, id: a.id + ':to', line: `ruler: ${P.id} ${a.id} 질문 ← ${who(a)}: ${a.text} — 답: ruler_decide({project:"${P.id}", id:"${a.id}", ok, note})` });
+    }
+    for (const h of P.handoffs || [])
+      if (addressedTo(S, P, h, me))
+        items.push({ p: P.id, id: h.id, line: `ruler: ${P.id} ${h.id} 받은 일 ← ${who(h)}: ${h.note || '(메모 없음)'}` });
+  }
+  return deliverItems(store, evName, items);
+}
+
+function logError(store, e) {
   try { if (store) fs.appendFileSync(path.join(store.HOME, 'hook-errors.log'), new Date().toISOString() + ' ' + (e.stack || e) + '\n'); } catch {}
 }
-process.exit(0);
+
+module.exports = { events, deliver, deliverItems, deliverClaude, logError };
+
+if (require.main === module) {
+  let store;
+  try {
+    const h = JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (!process.env.CLAUDE_CODE_HOST_SESSION_ID && !process.env.CLAUDE_CODE_SESSION_ID && h.session_id) process.env.CLAUDE_CODE_SESSION_ID = h.session_id;
+    store = require('../server/store');
+    if (!store.muted()) { // 이 계정은 꺼 둠(config only/off)이면 아무것도 안 씀
+      for (const e of events(h)) store.append(e);
+      deliverClaude(store, h.hook_event_name);
+    }
+  } catch (e) { logError(store, e); }
+  process.exit(0);
+}

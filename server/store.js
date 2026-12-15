@@ -29,16 +29,31 @@ const MAX_LINE = 4096;
 // ---------- 신원 ----------
 // 계정 = CLAUDE_CODE_ACCOUNT_UUID의 sha1 앞 8자리(없으면 local). 별명은 config accounts에서.
 const shortId = (uuid) => (uuid ? crypto.createHash('sha1').update(String(uuid)).digest('hex').slice(0, 8) : 'local');
-const ALIAS = {};
-for (const [k, v] of Object.entries(CONFIG.accounts || {})) ALIAS[/^([0-9a-f]{8}|local)$/.test(k) ? k : shortId(k)] = String(v);
-const accountName = (id) => ALIAS[id] || (id === 'local' ? '기본' : id === '?' ? '?' : '계정 ' + String(id).slice(0, 4));
+// 설정 accounts의 키: 짧은 id(16진 8자리)·local·codex는 그대로, "id:<계정>"은 RULER_ACCOUNT로 정한 다른 계정 id, 그 밖은 계정 UUID(짧은 id로 바꿈).
+// 값: 별명 하나, 또는 [표시 별명, 다른 이름…] — 다른 이름도 to_account·ruler_status·only/off에서 통한다.
+const keyId = (k) => (/^id:/i.test(k) ? String(k).slice(3).toLowerCase() : /^([0-9a-f]{8}|local|codex)$/.test(k) ? k : shortId(k));
+const namesOf = (v) => (Array.isArray(v) ? v : [v]).filter((x) => x != null && x !== '').map(String);
+const ALIAS = {}, AKA = {};
+for (const [k, v] of Object.entries(CONFIG.accounts || {})) { const n = namesOf(v); if (n.length) { ALIAS[keyId(k)] = n[0]; AKA[keyId(k)] = n; } }
+const accountName = (id) => ALIAS[id] || (id === 'local' ? '기본' : id === 'codex' ? 'Codex' : id === '?' ? '?' : '계정 ' + String(id).slice(0, 4));
 
 const FALLBACK_SESSION = 'proc-' + process.pid + '-' + Date.now().toString(36);
+// RULER_SESSION_AUTO=<접두어>(Codex MCP): 프로세스마다 새 세션 키(<접두어>-<16진 8자리>)를 한 번 만든다.
+// 채팅 ID를 MCP가 받는지 모르므로, Codex 훅이 ruler_bind 결과에서 이 키를 읽어 채팅 ↔ 키를 잇는다(plugins/ruler/hooks/codex-hook.js).
+let autoKey = null;
+function autoSession() {
+  const pre = process.env.RULER_SESSION_AUTO;
+  if (!pre) return null;
+  if (!autoKey) autoKey = `${pre}-${crypto.randomBytes(4).toString('hex')}`;
+  return autoKey;
+}
+// 계정: RULER_ACCOUNT(Codex는 'codex')가 있으면 그것, 없으면 Claude 계정 UUID의 짧은 id.
+// 세션: Claude 앱 세션 → RULER_SESSION(Codex 훅이 채팅에 맞춰 줌) → Claude Code 세션 → Codex MCP 자동 키 → 프로세스 대체값
 function identity() {
   const env = process.env;
   return {
-    account: shortId(env.CLAUDE_CODE_ACCOUNT_UUID),
-    session: env.CLAUDE_CODE_HOST_SESSION_ID || env.CLAUDE_CODE_SESSION_ID || FALLBACK_SESSION,
+    account: env.RULER_ACCOUNT ? String(env.RULER_ACCOUNT).toLowerCase() : shortId(env.CLAUDE_CODE_ACCOUNT_UUID),
+    session: env.CLAUDE_CODE_HOST_SESSION_ID || env.RULER_SESSION || env.CLAUDE_CODE_SESSION_ID || autoSession() || FALLBACK_SESSION,
     pc: PC,
   };
 }
@@ -106,7 +121,7 @@ const PLAN_ST = { pending: 'wait', in_progress: 'doing', completed: 'done' };
 function reduce(events) {
   const S = { projects: {}, sessions: {}, agents: {}, accounts: {}, pcs: [], edges: [], feed: [], last: null };
   const proj = (id) => S.projects[id] || (S.projects[id] = {
-    id, majors: [], approvals: [], seq: { M: 0, A: 0 }, cur: null, updated: null, proposed: null,
+    id, majors: [], approvals: [], handoffs: [], seq: { M: 0, A: 0, H: 0 }, cur: null, updated: null, proposed: null,
   });
   // 1차: 세션 → 계정·이름. 나중에 밝힌 이름도 앞 이벤트에 적용되게.
   const sAcct = {}, sName = {};
@@ -170,7 +185,7 @@ function reduce(events) {
     const acct = acctOf(ev);
     if (acct !== '?') { const A = S.accounts[acct] || (S.accounts[acct] = { id: acct, name: accountName(acct), seen: null }); A.seen = ev.t; }
     if (ev.pc && !S.pcs.includes(ev.pc)) S.pcs.push(ev.pc);
-    if (ev.session) { const s = ses(ev.session); s.account = acct; if (ev.pc) s.pc = ev.pc; if (ev.cwd && !s.cwd) { s.cwd = ev.cwd; s.project = s.project || path.basename(ev.cwd); } }
+    if (ev.session) { const s = ses(ev.session); s.account = acct; if (ev.p && ev.k !== 'deliv') s.lastP = ev.p; /* bind 안 한 세션도 마지막으로 쓴 프로젝트로 찾음 */ if (ev.pc) s.pc = ev.pc; if (ev.cwd && !s.cwd) { s.cwd = ev.cwd; s.project = s.project || path.basename(ev.cwd); } }
     switch (ev.k) {
       case 'plan': {
         P.seq.A += 1;
@@ -182,6 +197,8 @@ function reduce(events) {
       case 'ask': {
         P.seq.A += 1;
         const ap = { id: 'A' + P.seq.A, kind: 'ask', text: ev.text, target: ev.target || null, st: 'pending', agent: who, account: acct, session: ev.session, t: ev.t };
+        // 다른 에이전트(다른 계정 세션 포함)에게 묻는 질문: 받는 쪽 이름·계정·세션. 없으면 사용자에게 묻는 것
+        if (ev.to) Object.assign(ap, { to: nameOf(ev.to), toAccount: ev.to_account || null, toSession: ev.to_session || null });
         P.approvals.push(ap);
         const { node } = findNode(P, ev.target);
         if (node) { node.prevSt = node.st; node.st = 'approval'; node.ap = ap.id; }
@@ -191,7 +208,8 @@ function reduce(events) {
       case 'decide': {
         const ap = P.approvals.find((x) => x.id === ev.id);
         if (!ap || ap.st !== 'pending') break;
-        ap.st = ev.ok ? 'ok' : 'no'; ap.by = ev.a || 'user'; ap.note = ev.note || ''; ap.decidedAt = ev.t;
+        // 요청자(agent·account·session)는 그대로. 결정을 기록한 쪽(웹이면 진행판을 쥔 세션)은 by·byAccount에만
+        ap.st = ev.ok ? 'ok' : 'no'; ap.by = ev.a || 'user'; ap.byAccount = acct; ap.note = ev.note || ''; ap.decidedAt = ev.t;
         if (ap.kind === 'plan') { if (ev.ok) applyPlan(P, ap.majors); P.proposed = null; }
         if (ap.target) {
           const { node } = findNode(P, ap.target);
@@ -221,6 +239,11 @@ function reduce(events) {
         const to = nameOf(ev.to);
         S.edges.push({ from: nameOf(ev.from) || who, to, note: ev.note || '', t: ev.t, via: ev.via || 'ruler', account: acct });
         if (to && !S.agents[to]) touchAgent(to, { t: ev.t }); // 받기만 한 쪽은 노드만
+        // 도구로 넘긴 일은 받는 쪽 훅이 한 번 전달할 수 있게 프로젝트에 번호(H#)를 붙여 남긴다
+        if (P && (ev.via || 'ruler') === 'ruler') {
+          P.seq.H = (P.seq.H || 0) + 1;
+          P.handoffs.push({ id: 'H' + P.seq.H, from: nameOf(ev.from) || who, account: acct, session: ev.session || null, to, toAccount: ev.to_account || null, toSession: ev.to_session || null, note: ev.note || '', t: ev.t });
+        }
         break;
       }
       case 'bind': { // 선택: 세션 ↔ 에이전트 이름·프로젝트·큰 눈금
@@ -315,8 +338,8 @@ function liveConfig() {
 }
 function muted(id = identity().account) {
   const c = liveConfig();
-  const alias = (Object.entries(c.accounts || {}).find(([k]) => k === id || shortId(k) === id) || [])[1];
-  const names = [id, alias, accountName(id)].filter(Boolean).map(String);
+  const alias = (Object.entries(c.accounts || {}).find(([k]) => keyId(k) === id) || [])[1];
+  const names = [id, ...namesOf(alias), accountName(id)].filter(Boolean).map(String);
   const hit = (list) => Array.isArray(list) && list.some((x) => names.includes(String(x)) || shortId(String(x)) === id);
   if (Array.isArray(c.only) && c.only.length) return !hit(c.only);
   return hit(c.off);
@@ -324,4 +347,5 @@ function muted(id = identity().account) {
 // 사람이 읽는 현재 계정: "개인 (ab12cd34)"
 const whoAmI = () => { const id = identity().account; const n = accountName(id); return n === id ? id : `${n} (${id})`; };
 
-module.exports = { HOME, DEFAULT_DIR, CONFIG, PC, PORT, LOG, MARK, shortId, accountName, identity, append, readEvents, etag, reduce, state, summary, boardPort, boardUrl, writeBoard, clearBoard, muted, whoAmI };
+const accountNames = (id) => AKA[id] || [];   // 별명 전부(표시 별명 먼저)
+module.exports = { HOME, DEFAULT_DIR, CONFIG, PC, PORT, LOG, MARK, shortId, accountName, accountNames, identity, append, readEvents, etag, reduce, state, summary, boardPort, boardUrl, writeBoard, clearBoard, muted, whoAmI };

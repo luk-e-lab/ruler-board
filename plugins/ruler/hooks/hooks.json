@@ -1,0 +1,48 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node <ruler-board 폴더>/plugins/ruler/hooks/codex-hook.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node <ruler-board 폴더>/plugins/ruler/hooks/codex-hook.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node <ruler-board 폴더>/plugins/ruler/hooks/codex-hook.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node <ruler-board 폴더>/plugins/ruler/hooks/codex-hook.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
