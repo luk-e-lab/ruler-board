@@ -32,8 +32,9 @@ function server(env, cwd) {
   const init = await solo.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '0' } });
   assert.equal(init.result.serverInfo.version, require('../package.json').version);
   assert.equal((await solo.rpc('tools/list', {})).result.tools.length, 8);
-  assert.match(await solo.t('ruler_plan', { majors: ['가', '나'] }), /^A1 승인대기 \(myproj\)/);
-  await solo.t('ruler_decide', { id: 'A1', ok: true });
+  const r1 = await solo.t('ruler_plan', { majors: ['가', '나'] });
+  assert.match(r1, /^A-[0-9a-f]{12} 승인대기 \(myproj\)/);   // 요청 id는 요청 고유 키에서(순번 아님)
+  await solo.t('ruler_decide', { id: r1.split(' ')[0], ok: true });
   assert.match(await solo.t('ruler_split', { major: 'M1', add: ['a', 'b'] }), /M1.1,M1.2/);
   assert.match(await solo.t('ruler_tick', { id: 'M1.1', st: 'doing' }), /다른 세션: 없음/);
   assert.match(await solo.t('ruler_status', {}), /\[myproj\][\s\S]*M1 가 0\/2/);
@@ -48,8 +49,8 @@ function server(env, cwd) {
   fs.mkdirSync(H2); fs.writeFileSync(path.join(H2, 'config.json'), JSON.stringify({ accounts: { [sha8('uuid-b')]: '회사' } }));
   const A = server({ RULER_HOME: H2, CLAUDE_CODE_ACCOUNT_UUID: 'uuid-a', CLAUDE_CODE_HOST_SESSION_ID: 'local_a' });
   const B = server({ RULER_HOME: H2, CLAUDE_CODE_ACCOUNT_UUID: 'uuid-b', CLAUDE_CODE_HOST_SESSION_ID: 'local_b' });
-  await A.t('ruler_plan', { project: 'shared', agent: 'main', majors: ['서버', '화면'] });
-  await A.t('ruler_decide', { id: 'A1', ok: true });
+  const r2 = await A.t('ruler_plan', { project: 'shared', agent: 'main', majors: ['서버', '화면'] });
+  await A.t('ruler_decide', { id: r2.split(' ')[0], ok: true });
   await A.t('ruler_split', { major: 'M1', add: ['저장소'] });
   assert.match(await B.t('ruler_bind', { project: 'shared', agent: 'worker', major: 'M2' }), /^ok shared M2 \(회사·local_b\)/);
   await B.t('ruler_split', { major: 'M2', add: ['x', 'y'] });
@@ -66,8 +67,8 @@ function server(env, cwd) {
   const H3 = path.join(T, 'h3');
   const P1 = server({ RULER_HOME: H3, RULER_PC: 'pc-one', CLAUDE_CODE_HOST_SESSION_ID: 'local_p1' });
   const P2 = server({ RULER_HOME: H3, RULER_PC: 'pc-two', CLAUDE_CODE_HOST_SESSION_ID: 'local_p2' });
-  await P1.t('ruler_plan', { project: 'multi', majors: ['하나'] });
-  await P2.t('ruler_decide', { project: 'multi', id: 'A1', ok: true }); // 다른 PC의 승인 요청을 결정
+  const r3 = await P1.t('ruler_plan', { project: 'multi', majors: ['하나'] });
+  await P2.t('ruler_decide', { project: 'multi', id: r3.split(' ')[0], ok: true }); // 다른 PC의 승인 요청을 결정
   await P1.t('ruler_split', { major: 'M1', add: ['p', 'q'] });
   await P2.t('ruler_tick', { id: 'M1.1', st: 'done' });
   assert.match(await P1.t('ruler_tick', { id: 'M1.2', st: 'done' }), /ok M1 2\/2 done/);

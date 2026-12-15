@@ -26,9 +26,11 @@ window.Ruler = (() => {
   const pcTag = (pc) => (S.pcs.length > 1 && pc ? `<span class="pc">${esc(pc)}</span>` : '');
   const LABEL = { wait: '대기', doing: '진행', done: '완료', blocked: '막힘', approval: '승인대기', dropped: '제외' };
 
-  async function decide(project, id, ok) {
+  async function decide(project, id, ok, rid) {
     const note = ok ? '' : (prompt('거절 사유(선택)') || '');
-    await fetch('/api/decide', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ruler': '1' }, body: JSON.stringify({ project, id, ok, note }) });
+    const r = await fetch('/api/decide', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ruler': '1' }, body: JSON.stringify({ project, id, rid: rid || undefined, ok, note }) });
+    if (r.status === 409) { const j = await r.json().catch(() => ({})); alert(j.error === 'busy' ? '다른 결정이 진행 중 — 잠시 뒤 다시 눌러 주세요' : `${j.id || id}는 이미 ${j.st === 'ok' ? '승인됨' : '거절됨'}${j.by ? ' (' + j.by + ')' : ''} — 이번 결정은 반영 안 됨`); }
+    else if (!r.ok) alert('결정 기록 실패 — 다시 눌러 주세요');
     poll(true);
   }
 

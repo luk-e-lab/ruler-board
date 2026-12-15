@@ -77,7 +77,7 @@ claude plugin install ruler-board@ruler-board
 - `ruler_tick`으로 작은 눈금을 시작하면, 같은 프로젝트에서 일하는 다른 세션(다른 계정 포함)이 답에 붙습니다.
 - `ruler_status({account: "개인"})`로 특정 계정 것만 볼 수 있습니다.
 - **다른 세션에 일 넘기기·묻기(다른 계정이어도):** `ruler_handoff({to: "<이름>", note})`, `ruler_ask({to: "<이름>", text})`. 받는 세션이 같은 프로젝트에 있으면 그 세션의 다음 도구 호출 때 한 줄로 한 번 들어가고, 질문의 답(`ruler_decide`)은 물은 세션에만 돌아옵니다. 같은 이름이 둘이면 `to_session`으로 지정, 상대가 아직 없으면 `to_account`를 주면 나중에 전달됩니다. 계약 8번.
-- **Codex:** `plugins/ruler/`(Codex 플러그인, 계정 `codex`)가 같은 보드에 씁니다. 설치 전에 `node plugins/ruler/set-paths.js`로 설정 파일의 경로를 이 저장소 위치로 맞춥니다. 사용법은 `plugins/ruler/skills/ruler-board/SKILL.md`, 동작은 계약 8번.
+- **Codex:** `plugins/ruler/`(Codex 플러그인, 계정 `codex`)가 같은 보드에 씁니다. 설치 전에 `node plugins/ruler/set-paths.js`를 실행하면 실행 파일을 버전별 고정 복사본으로 만들고 설정이 거기를 가리킵니다(저장소를 고쳐도 Codex가 실행하는 코드는 그대로, 파일별 해시는 `runtime.json`). 개발 중에는 `--live`. 사용법은 `plugins/ruler/skills/ruler-board/SKILL.md`, 동작은 계약 8번.
 
 진행판은 계정이 2개 이상일 때만 계정 칩·필터를, PC가 2대 이상일 때만 PC 이름을 보여 줍니다.
 

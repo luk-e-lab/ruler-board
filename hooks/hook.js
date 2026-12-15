@@ -46,7 +46,7 @@ function lock(store, k) {
   fs.mkdirSync(path.dirname(f), { recursive: true });
   for (let i = 0; i < 2; i++) {
     try { fs.closeSync(fs.openSync(f, 'wx')); return true; } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      if (e.code !== 'EEXIST') return false;   // Windows: 지우는 중인 잠금 파일(EPERM·EACCES·EBUSY) → 지금은 넘기고 다음 훅이 다시
       try { if (Date.now() - fs.statSync(f).mtimeMs < STALE_MS) return false; fs.unlinkSync(f); } catch { return false; }
     }
   }
@@ -84,28 +84,18 @@ function deliver(store, evName, pick, fmt) {
   return deliverItems(store, evName, items);
 }
 
-// 이 세션이 받는 쪽인지: 프로젝트 + 계정 + 세션. 세션이 안 적혀 있으면 이름(계정 이름이면 계정 전체)이
-// 그 프로젝트·계정에서 세션 하나로만 정해질 때 그 세션.
-function addressedTo(S, P, x, me) {
-  if (!x.toAccount || x.toAccount !== me.account) return false;
-  if (x.session && x.session === me.session) return false;   // 보낸 세션 자신은 아님
-  const mine = S.sessions[me.session];
-  const inP = (s) => s.project === P.id || s.lastP === P.id;   // bind한 프로젝트, 또는 마지막으로 기록한 프로젝트
-  if (!mine || !inP(mine)) return false;
-  if (x.toSession) return x.toSession === me.session;
-  const cands = Object.values(S.sessions).filter((s) => inP(s) && s.account === x.toAccount && s.id !== x.session
-    && (x.to === x.toAccount || (s.agent || S.alias(s.id)) === x.to));
-  return cands.length === 1 && cands[0].id === me.session;
-}
+const addressedTo = (S, P, x, me) => require('../server/store').addressedTo(S, P, x, me);   // 받는 쪽 판정은 store와 같은 것
 
 // Claude 세션: ① 내가 요청한 것의 결정 ② 나에게 온 질문 ③ 나에게 넘어온 일. 같은 PC의 다른 계정 사이에서도.
 function deliverClaude(store, evName) {
   if (evName !== 'PostToolUse' && evName !== 'UserPromptSubmit') return 0;
   const me = store.identity();
   const S = store.state();
-  const here = (S.sessions[me.session] || {}).project;
-  // 서버가 세션 id를 못 받은 경우(proc-…): 같은 계정·같은 프로젝트 요청을 이 세션 것으로 본다
-  const mineReq = (a, P) => a.session === me.session || (/^proc-/.test(a.session || '') && a.account === me.account && P.id === here);
+  const cur = S.sessions[me.session] || {};
+  // 결정은 요청한 그 세션(같은 계정·같은 세션 id)이 지금도 그 프로젝트에 있을 때만. 서버가 세션 id를 못 받았던 요청(proc-…)은
+  // 누가 요청했는지 모르므로 자동 전달하지 않는다 → ruler_status({project, id})로 조회
+  const mineReq = (a, P) => a.session === me.session && a.account === me.account && !/^proc-/.test(a.session || '')
+    && (cur.project === P.id || cur.lastP === P.id);
   const who = (x) => `${store.accountName(x.account || '?')} ${x.agent || x.from || '?'}`;
   const items = [];
   for (const P of Object.values(S.projects)) {

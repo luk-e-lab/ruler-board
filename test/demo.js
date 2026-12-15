@@ -4,7 +4,7 @@
 //
 //   node test/demo.js            한 단계씩 천천히(1.2초), 끝나면 종료
 //   node test/demo.js --keep     끝난 뒤 진행판을 계속 띄워 둠(스크린샷용, Ctrl+C로 끝)
-//   node test/demo.js --web      막힘 단계에서 멈추고, 사용자가 진행판에서 A2를 승인해야 이어짐(--keep 포함)
+//   node test/demo.js --web      막힘 단계에서 멈추고, 사용자가 진행판에서 그 승인 요청을 승인해야 이어짐(--keep 포함)
 //   node test/demo.js --fast     쉬지 않고(테스트용, npm test에서 씀)
 //   RULER_DEMO_PORT=47900 ...    포트 바꾸기
 'use strict';
@@ -94,9 +94,9 @@ async function waitHttp() {
   hook('회사', { hook_event_name: 'SessionStart', source: 'startup' });
 
   await step('계획 — 개인 계정 세션이 큰 눈금 3개를 제안, 사용자가 채팅에서 승인');
-  await me.t('ruler_plan', { project: P, agent: 'main', majors: ['API 서버', '진행판 화면', '출시 점검'], note: '사용자와 합의할 큰 단계' });
+  const planId = (await me.t('ruler_plan', { project: P, agent: 'main', majors: ['API 서버', '진행판 화면', '출시 점검'], note: '사용자와 합의할 큰 단계' })).split(' ')[0];   // A-xxxxxx
   say('사용자', '(채팅) "승인"');
-  await me.t('ruler_decide', { id: 'A1', ok: true, note: '채팅 승인' });
+  await me.t('ruler_decide', { id: planId, ok: true, note: '채팅 승인' });
 
   await step('작은 눈금 — 각자 맡은 큰 눈금을 쪼갠다(회사 쪽은 bind로 이름·맡은 큰 눈금만)');
   await me.t('ruler_split', { major: 'M1', add: ['저장소', '도구 8개', '로컬 HTTP'] });
@@ -114,21 +114,21 @@ async function waitHttp() {
 
   await step('막힘 — 결정이 필요해 승인 요청을 올린다');
   await me.t('ruler_tick', { id: 'M1.2', st: 'blocked', note: '도구 이름 규칙 결정 필요' });
-  await me.t('ruler_ask', { text: '도구 이름을 ruler_* 로 통일해도 되나', target: 'M1.2' });
+  const askId = (await me.t('ruler_ask', { text: '도구 이름을 ruler_* 로 통일해도 되나', target: 'M1.2' })).split(' ')[0];
 
   await step('승인 — 사용자가 진행판(웹)에서 승인 버튼');
   if (WEB) {
-    console.log(`  → 진행판 http://127.0.0.1:${PORT} 에서 A2를 승인(또는 거절)하면 이어집니다`);
+    console.log(`  → 진행판 http://127.0.0.1:${PORT} 에서 ${askId}를 승인(또는 거절)하면 이어집니다`);
     for (;;) {
       const s = JSON.parse((await req('GET', '/api/state')).body);
-      const a = s.projects[P].approvals.find((x) => x.id === 'A2');
+      const a = s.projects[P].approvals.find((x) => x.id === askId);
       if (a && a.st !== 'pending') break;
       await sleep(1000);
     }
   } else {
-    const r = await req('POST', '/api/decide', { project: P, id: 'A2', ok: true, note: 'ruler_* 로 통일' });
+    const r = await req('POST', '/api/decide', { project: P, id: askId, ok: true, note: 'ruler_* 로 통일' });
     assert.equal(r.code, 200, r.body);
-    say('사용자', '(웹) A2 승인 — ruler_* 로 통일');
+    say('사용자', `(웹) ${askId} 승인 — ruler_* 로 통일`);
   }
   // 요청한 세션의 다음 도구 호출 때 훅이 결과를 한 번만 모델에게 넘긴다. 다른 세션에는 안 감
   assert.equal(hook('회사', { hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: {} }), '');
@@ -136,7 +136,7 @@ async function waitHttp() {
   const out2 = hook('개인', { hook_event_name: 'PostToolUse', tool_name: 'Read', tool_input: {} });
   const ctx = out1 && JSON.parse(out1).hookSpecificOutput.additionalContext;
   say('훅', `main에게 전달: ${ctx}\n두 번째 호출 출력: ${out2 ? out2 : '(비어 있음)'}`);
-  assert.match(ctx || '', WEB ? new RegExp(`^ruler: ${P} A2 (승인됨|거절됨)`) : /^ruler: demo A2 승인됨 — ruler_\* 로 통일$/);
+  assert.match(ctx || '', WEB ? new RegExp(`^ruler: ${P} ${askId} (승인됨|거절됨)`) : new RegExp(`^ruler: demo ${askId} 승인됨 — ruler_\\* 로 통일$`));
   assert.equal(out2, '');
 
   await step('완료 — 작은 눈금이 다 끝나면 큰 눈금이 저절로 완료');

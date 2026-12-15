@@ -37,6 +37,8 @@ function codexHook(input, env) {
   return r.stdout;
 }
 const NOTIFY = { RULER_CODEX_NOTIFY: '1' };
+// 요청 답 "A-xxxxxx 승인대기 (<프로젝트>)"에서 id. 번호는 요청 고유 키에서 만들어진다
+const asked = (out, project) => { const m = /^(A-[0-9a-f]{12}) 승인대기 \((.+)\)$/.exec(out); assert.ok(m && m[2] === project, out); return m[1]; };
 const post = (chat, extra) => ({ hook_event_name: 'PostToolUse', session_id: chat, tool_name: 'shell', tool_input: { command: 'ls' }, ...extra });
 const prompt = (chat) => ({ hook_event_name: 'UserPromptSubmit', session_id: chat, prompt: SECRET });
 // 채팅에서 ruler_bind를 부르고, 그 뒤 PostToolUse 훅이 결과를 받는 흐름
@@ -75,8 +77,8 @@ const claudeHook = (session) => spawnSync(process.execPath, [path.join(ROOT, 'ho
   // ---- 2. 채팅별 승인 전달 (B도 같은 이름·같은 프로젝트로 참여) ----
   const keyB = await join(callB, 'chat-B', 'alpha', '디자이너');
   assert.notEqual(keyA, keyB);
-  assert.equal(await callA('ruler_ask', { project: 'alpha', text: 'A가 묻는 것' }), 'A1 승인대기 (alpha)');
-  webDecide('alpha', 'A1', true, '메모 내용은 알림에 들어가면 안 됨');
+  const a1 = asked(await callA('ruler_ask', { project: 'alpha', text: 'A가 묻는 것' }), 'alpha');
+  webDecide('alpha', a1, true, '메모 내용은 알림에 들어가면 안 됨');
   assert.equal(codexHook(post('chat-A')), '', '자동 알림이 기본으로 켜져 있음');
   assert.equal(codexHook(post('chat-B'), NOTIFY), '', 'B가 A의 승인을 받음');
   assert.equal(codexHook(prompt('chat-B'), NOTIFY), '', 'B가 A의 승인을 받음(UserPromptSubmit)');
@@ -84,7 +86,7 @@ const claudeHook = (session) => spawnSync(process.execPath, [path.join(ROOT, 'ho
   assert.equal(delivs().length, 0, 'B를 먼저 돌렸는데 전달 기록이 생김');
   assert.equal(codexHook(post('chat-A', { agent_id: 'sub-1' }), NOTIFY), '', '하위 에이전트가 승인을 소비함');
   const outA = codexHook(post('chat-A'), NOTIFY);
-  assert.equal(JSON.parse(outA).hookSpecificOutput.additionalContext, 'ruler: alpha A1 승인됨', 'A 알림 내용이 다름(메모 포함 금지)');
+  assert.equal(JSON.parse(outA).hookSpecificOutput.additionalContext, `ruler: alpha ${a1} 승인됨`, 'A 알림 내용이 다름(메모 포함 금지)');
   assert.equal(codexHook(post('chat-A'), NOTIFY), '', 'A에 두 번 옴');
   assert.equal(delivs().length, 1);
   console.log('codex 2 per-chat ok');
@@ -92,31 +94,31 @@ const claudeHook = (session) => spawnSync(process.execPath, [path.join(ROOT, 'ho
   // ---- 3. 계정·프로젝트 분리 ----
   const callM = mcp({ CLAUDE_CODE_ACCOUNT_UUID: 'uuid-a', CLAUDE_CODE_HOST_SESSION_ID: 'local_a1' });
   await callM('ruler_bind', { project: 'beta', agent: '디자이너' });
-  assert.equal(await callM('ruler_ask', { project: 'beta', text: 'Claude가 묻는 것' }), 'A1 승인대기 (beta)');   // 다른 프로젝트, 같은 번호
-  webDecide('beta', 'A1', true, '');
-  assert.equal(await callA('ruler_ask', { project: 'alpha', text: 'A 두 번째' }), 'A2 승인대기 (alpha)');
-  webDecide('alpha', 'A2', false, '');
+  const b1 = asked(await callM('ruler_ask', { project: 'beta', text: 'Claude가 묻는 것' }), 'beta');   // 다른 프로젝트
+  webDecide('beta', b1, true, '');
+  const a2 = asked(await callA('ruler_ask', { project: 'alpha', text: 'A 두 번째' }), 'alpha');
+  webDecide('alpha', a2, false, '');
   // 표시 이름이 같은 Claude 세션: Codex의 alpha A2는 받지 않고, 자기 beta A1만 받는다
   const outM = claudeHook('local_a1');
-  assert.match(outM, /ruler: beta A1 승인됨/);
+  assert.ok(outM.includes(`ruler: beta ${b1} 승인됨`), outM);
   assert.doesNotMatch(outM, /alpha/, 'Claude가 같은 이름의 Codex 승인을 받음');
   // Codex A: beta A1(Claude 요청)은 받지 않고 alpha A2만
   const outA2 = JSON.parse(codexHook(post('chat-A'), NOTIFY)).hookSpecificOutput.additionalContext;
-  assert.equal(outA2, 'ruler: alpha A2 거절됨');
+  assert.equal(outA2, `ruler: alpha ${a2} 거절됨`);
   assert.equal(codexHook(post('chat-B'), NOTIFY), '');
   // 승인 객체가 요청자 계정·세션을 보존(웹 결정 프로세스 local_web이 아님)
   const st = require(path.join(ROOT, 'server', 'store.js'));
   console.log('codex 3 account/project ok');
 
   // ---- 4. 출력 실패 → 재시도, 요청 ID 조회 ----
-  assert.equal(await callA('ruler_ask', { project: 'alpha', text: 'A 세 번째' }), 'A3 승인대기 (alpha)');
-  webDecide('alpha', 'A3', true, '사용자 메모');
+  const a3 = asked(await callA('ruler_ask', { project: 'alpha', text: 'A 세 번째' }), 'alpha');
+  webDecide('alpha', a3, true, '사용자 메모');
   const before = delivs().length;
   assert.equal(codexHook(post('chat-A'), { ...NOTIFY, RULER_HOOK_FAIL_OUTPUT: '1' }), '');
   assert.equal(delivs().length, before, '출력 실패인데 전달 기록이 생김');
-  assert.equal(JSON.parse(codexHook(post('chat-A'), NOTIFY)).hookSpecificOutput.additionalContext, 'ruler: alpha A3 승인됨', '재시도에서 못 받음');
+  assert.equal(JSON.parse(codexHook(post('chat-A'), NOTIFY)).hookSpecificOutput.additionalContext, `ruler: alpha ${a3} 승인됨`, '재시도에서 못 받음');
   assert.equal(delivs().length, before + 1);
-  assert.match(await callA('ruler_status', { project: 'alpha', id: 'A3' }), /\[alpha\] A3 승인됨[\s\S]*메모: 사용자 메모/);
+  assert.match(await callA('ruler_status', { project: 'alpha', id: a3 }), new RegExp(`\\[alpha\\] ${a3} 승인됨[\\s\\S]*메모: 사용자 메모`));
   assert.match(await callA('ruler_status', { project: 'alpha', id: 'A9' }), /없음/);
   console.log('codex 4 retry/lookup ok');
 
@@ -125,8 +127,8 @@ const claudeHook = (session) => spawnSync(process.execPath, [path.join(ROOT, 'ho
   const k1 = await join(callS, 'chat-D', 'gamma', 'd');
   const k2 = await join(callS, 'chat-E', 'gamma', 'e');
   assert.equal(k1, k2);
-  await callS('ruler_ask', { project: 'gamma', text: '누가?' });
-  webDecide('gamma', 'A1', true, '');
+  const g1 = asked(await callS('ruler_ask', { project: 'gamma', text: '누가?' }), 'gamma');
+  webDecide('gamma', g1, true, '');
   assert.equal(codexHook(post('chat-D'), NOTIFY), '');
   assert.equal(codexHook(post('chat-E'), NOTIFY), '');
   console.log('codex 5 shared-mcp ok');

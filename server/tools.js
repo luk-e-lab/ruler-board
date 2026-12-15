@@ -24,12 +24,12 @@ const TOOLS = [
     inputSchema: S({ ...common, id: str('M1 또는 M1.2'), st: { type: 'string', enum: ['wait', 'doing', 'done', 'blocked'] }, note: str('막힘 사유 등') }, ['id', 'st']) },
   { name: 'ruler_ask', description: '승인 요청(대기열에 올림). target 눈금은 승인대기 표시. to를 주면 사용자 대신 그 에이전트(다른 계정 세션 포함)에게 묻고, 받는 쪽 훅이 질문을 한 번 전달한다. 답은 받는 쪽이 ruler_decide.',
     inputSchema: S({ ...common, text: str('무엇을 승인받나'), target: str('관련 눈금 id'), to: str('물을 에이전트 이름 또는 세션 id(생략 시 사용자)'), ...addr }, ['text']) },
-  { name: 'ruler_decide', description: '승인 결과 기록. 사용자 요청이면 사용자가 채팅에서 실제로 답했을 때만, 나에게 온 질문(ruler_ask to=나)이면 내가 답할 때. 결과는 요청한 세션에 훅이 한 번 전달.',
+  { name: 'ruler_decide', description: '승인 결과 기록. id는 요청 답에 나온 전체 A-<12자리>. 이미 결정된 요청이면 바꾸지 않고 현재 상태를 오류로 돌려준다. 사용자 요청이면 사용자가 채팅에서 실제로 답했을 때만, 나에게 온 질문(ruler_ask to=나)이면 내가 답할 때. 결과는 요청한 세션에 훅이 한 번 전달.',
     inputSchema: S({ ...common, id: str('A1 등'), ok: { type: 'boolean' }, note: str('메모') }, ['id', 'ok']) },
   { name: 'ruler_handoff', description: '다른 에이전트·세션에게 일을 넘김(관계도 화살표). 받는 쪽이 같은 프로젝트에 있으면(다른 계정이어도) 그 세션 훅이 내용을 한 번 전달한다.',
     inputSchema: S({ ...common, to: str('받는 쪽 이름 또는 세션 id'), note: str('무엇을 넘기나'), ...addr }, ['to']) },
-  { name: 'ruler_status', description: '진행 요약(짧은 텍스트). all=true면 작은 눈금 전부. account(id 또는 별명)를 주면 그 계정 것만. id(A1 등)를 주면 그 승인 요청의 상태·메모.',
-    inputSchema: S({ project: str('프로젝트 id'), all: { type: 'boolean' }, account: str('계정 id 또는 별명'), id: str('승인 요청 id(A1 등) — 결과 조회') }) },
+  { name: 'ruler_status', description: '진행 요약(짧은 텍스트). all=true면 작은 눈금 전부. account(id 또는 별명)를 주면 그 계정 것만. id(A1·H1 등)를 주면 그 승인 요청·넘긴 일 하나. inbox=true면 이 세션이 받은 일·질문.',
+    inputSchema: S({ project: str('프로젝트 id'), all: { type: 'boolean' }, account: str('계정 id 또는 별명'), id: str('승인 요청 A# 또는 넘긴 일 H# — 하나 조회'), inbox: { type: 'boolean', description: '이 세션에 온 일·질문(자동 전달을 못 받을 때)' } }) },
 ];
 
 // 같은 세션이 마지막으로 쓴 프로젝트
@@ -66,7 +66,10 @@ function resolveTo(st, p, args, me) {
   const ses = Object.values(st.sessions).filter((x) => inP(x) && x.id !== me.session);
   const hits = ses.filter((x) => (x.agent || st.alias(x.id)) === to && (!want || x.account === want));
   if (hits.length === 1) return { to_session: hits[0].id, to_account: hits[0].account, why: '' };
-  if (hits.length > 1) return { to_account: want || hits[0].account, why: ` (같은 이름 세션 ${hits.length}개 — to_session으로 지정해야 전달: ${hits.map((x) => x.id).join(', ')})` };
+  // 같은 이름이 둘 이상이면 받는 쪽을 정하지 않는다(계정도 남기지 않음) → 아무도 받지 않음. to_session으로 다시 보내야 전달
+  if (hits.length > 1) return { held: true, why: ` (전달 보류: 같은 이름 세션 ${hits.length}개 — to_session으로 다시 보내야 전달: ${hits.map((x) => `${x.id}(${store.accountName(x.account)})`).join(', ')})` };
+  // 다른 계정에 같은 이름이 있으면(want 밖) 나중 전달도 보류: 이름만으로 계정이 갈릴 수 있음
+  if (want && ses.some((x) => (x.agent || st.alias(x.id)) === to)) return { held: true, why: ` (전달 보류: '${to}'는 다른 계정에만 있음 — to_session으로 지정)` };
   if (want) return { to_account: want, why: ' (아직 그 이름의 세션 없음 — 상대가 이 프로젝트에 그 이름으로 bind하면 전달)' };
   return { why: ` (전달 없음: '${to}' 세션이 ${p}에 없음 — 받게 하려면 to_account를 주거나 상대가 먼저 bind)` }; // 관계도 화살표만
 }
@@ -101,6 +104,10 @@ function othersHere(st, session, P) {
   return '\n여기서 일하는 다른 세션: ' + (rows.length ? rows.slice(0, 2).join(' / ') + (rows.length > 2 ? ` 외 ${rows.length - 2}` : '') : '없음');
 }
 
+const STX = { pending: '승인대기', ok: '승인됨', no: '거절됨' };
+// 이미 결정된 요청에 다시 결정하려 할 때: 바꾸지 않았다는 것과 현재 상태
+const conflictMsg = (a) => `충돌: ${a.id}는 이미 ${STX[a.st] || a.st}(${a.decidedAt || '?'}, ${a.by || '?'}) — 이번 결정은 반영 안 됨`;
+
 function call(name, args) {
   args = args || {};
   if (args.agent) mem.agent = args.agent;
@@ -111,13 +118,29 @@ function call(name, args) {
     const st = store.state();
     const url = store.boardUrl();
     const head = (url ? `진행판 ${url}` : '진행판 꺼짐(MCP 세션이 뜨면 켜짐)') + ` · 지금 계정 ${store.whoAmI()}\n` + (off ? offMsg + '\n' : '');
-    if (args.id) { // 요청 ID로 결과 조회(자동 알림을 못 받았을 때의 대안)
+    const me = store.identity();
+    const who = (x) => `${store.accountName(x.account || '?')} ${x.agent || x.from || '?'}`;
+    if (args.id) { // 하나 조회(자동 알림을 못 받았을 때의 대안): A# 승인 요청, H# 넘긴 일
       const pid = args.project || mem.project || mySessionProject() || folderProject();
       const P = st.projects[pid];
-      const a = P && P.approvals.find((x) => x.id === String(args.id));
-      if (!a) return head + `${pid} ${args.id}: 없음`;
-      const STX = { pending: '승인대기', ok: '승인됨', no: '거절됨' };
-      return head + `[${P.id}] ${a.id} ${STX[a.st] || a.st}` + (a.decidedAt ? ` ${a.decidedAt} by ${a.by}` : '') + (a.note ? `\n메모: ${a.note}` : '') + `\n요청: ${a.text}`;
+      const q = String(args.id);
+      if (/^H/.test(q)) {
+        const x = P && store.findReq(P.handoffs || [], q);
+        if (!x) return head + `${pid} ${q}: 없음`;
+        return head + `[${P.id}] ${x.id} 넘긴 일 ${who(x)} → ${x.toAccount ? store.accountName(x.toAccount) + ' ' : ''}${x.to}${x.toSession ? ' (' + x.toSession + ')' : ''} · ${x.t}` + (store.addressedTo(st, P, x, me) ? ' · 이 세션 앞' : '') + `\n메모: ${x.note || '(없음)'}`;
+      }
+      const a = P && store.findReq(P.approvals, q);
+      if (!a) return head + `${pid} ${q}: 없음`;
+      return head + `[${P.id}] ${a.id} ${STX[a.st] || a.st}` + (a.decidedAt ? ` ${a.decidedAt} by ${a.by}` : '') + ` · 요청 ${who(a)}` + (a.to ? ` → ${a.toAccount ? store.accountName(a.toAccount) + ' ' : ''}${a.to}` : '') + (a.note ? `\n메모: ${a.note}` : '') + `\n요청: ${a.text}`;
+    }
+    if (args.inbox) { // 이 세션 앞으로 온 일(H#)·질문(A#) — 프로젝트 + 계정 + 세션으로 정한 것만
+      const rows = [];
+      for (const P of Object.values(st.projects)) {
+        if (args.project && P.id !== args.project) continue;
+        for (const x of P.handoffs || []) if (store.addressedTo(st, P, x, me)) rows.push(`[${P.id}] ${x.id} 받은 일 ← ${who(x)}: ${x.note || '(메모 없음)'}`);
+        for (const a of P.approvals) if (a.to && store.addressedTo(st, P, a, me)) rows.push(`[${P.id}] ${a.id} 질문 ${a.st === 'pending' ? '(답 전)' : '(' + a.st + ')'} ← ${who(a)}: ${a.text}`);
+      }
+      return head + (rows.length ? rows.join('\n') : '받은 일·질문 없음');
     }
     if (args.account) return head + accountSummary(st, resolveAccount(st, args.account), args.project || null, args.all);
     const id = args.project || mem.project || mySessionProject() || folderProject();
@@ -132,7 +155,17 @@ function call(name, args) {
   else if (name === 'ruler_split') Object.assign(ev, { k: 'split', major: args.major, add: args.add || [], drop: args.drop || [] });
   else if (name === 'ruler_tick') Object.assign(ev, { k: 'tick', id: args.id, st: args.st, note: args.note });
   else if (name === 'ruler_ask') Object.assign(ev, { k: 'ask', text: args.text, target: args.target });
-  else if (name === 'ruler_decide') Object.assign(ev, { k: 'decide', id: args.id, ok: !!args.ok, note: args.note, a: mem.agent || 'user' });
+  else if (name === 'ruler_decide') {
+    // 요청별 잠금 안에서 확인 → 기록 → 확정(store.decide). 효력이 없으면(이미 결정됨·동시 결정에서 짐) 실제 상태를 오류로
+    let r;
+    try { r = store.decide(p, args.id, { ok: !!args.ok, note: args.note, a: mem.agent || 'user' }); } catch (e) {
+      if (e instanceof store.LockBusy) throw new Error(`충돌(재시도 가능): ${args.id} — ${e.message}`);
+      throw e;
+    }
+    if (!r.ap) throw new Error(`${p} ${args.id}: 그런 요청 없음(id는 요청 답에 나온 전체 A-… 12자리)`);
+    if (!r.ok) throw new Error(conflictMsg(r.ap));
+    return `ok ${r.ap.id} ${args.ok ? '승인' : '거절'} — ${String(r.ap.text || '').slice(0, 40)}`;   // 무엇을 결정했는지 확인용
+  }
   else if (name === 'ruler_handoff') Object.assign(ev, { k: 'handoff', note: args.note, via: 'ruler' });
   else throw new Error('모르는 도구 ' + name);
   let why = '';
@@ -147,9 +180,10 @@ function call(name, args) {
   const P = st.projects[p];
   // 답은 짧게: 바뀐 것 위주
   const dest = () => (ev.to_account ? ` → ${store.accountName(ev.to_account)}${ev.to_session ? ' ' + ev.to_session : ''}` : '');
-  if (name === 'ruler_ask') return `${P.approvals[P.approvals.length - 1].id} 승인대기 (${p})${args.to ? dest() + why : ''}`;
-  if (name === 'ruler_plan') return `${P.approvals[P.approvals.length - 1].id} 승인대기 (${p})`;
-  if (name === 'ruler_handoff') return `ok ${P.handoffs[P.handoffs.length - 1].id} (${p})${dest()}${why}`;
+  const mineA = () => P.approvals.find((x) => x.rid === ev.rid);
+  if (name === 'ruler_ask') return `${mineA().id} 승인대기 (${p})${args.to ? dest() + why : ''}`;
+  if (name === 'ruler_plan') return `${mineA().id} 승인대기 (${p})`;
+  if (name === 'ruler_handoff') return `ok ${P.handoffs.find((x) => x.rid === ev.rid).id} (${p})${dest()}${why}`;
   if (name === 'ruler_split') { const M = P.majors.find((x) => x.id === args.major || x.title === args.major); return M ? `${M.id}: ` + M.minors.filter((m) => m.st !== 'dropped').map((m) => m.id).join(',') : '큰 눈금 없음(승인 전?)'; }
   if (name === 'ruler_tick') {
     const M = P.majors.find((x) => args.id === x.id || args.id.startsWith(x.id + '.'));

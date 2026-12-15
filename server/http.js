@@ -28,12 +28,23 @@ function handler(req, res) {
     let body = '';
     req.on('data', (c) => { body += c; if (body.length > 1e4) req.destroy(); });
     req.on('end', () => {
+      let b;
+      try { b = JSON.parse(body); } catch (e) { return json(res, 400, { error: '요청 본문이 JSON이 아님' }); }   // 400은 이것뿐
       try {
-        const b = JSON.parse(body);
         // 결정한 사람은 a='user(web)'. account·session·pc는 진행판을 쥔 프로세스의 것
-        store.append({ k: 'decide', p: String(b.project), id: String(b.id), ok: !!b.ok, note: String(b.note || '').slice(0, 300), a: 'user(web)' });
-        json(res, 200, { ok: true });
-      } catch (e) { json(res, 400, { error: String(e.message) }); }
+        // 화면이 보고 누른 요청(고유 키 rid)에 결정한다. 화면이 rid를 안 보냈으면 지금 그 번호의 요청 키로
+        const P = store.state().projects[String(b.project)];
+        const cur = P && store.findReq(P.approvals, b.rid || b.id);
+        if (!cur) return json(res, 404, { error: '요청 없음' });
+        // 요청별 잠금 안에서 확인 → 기록 → 확정. 이미 결정됐거나 동시 결정에서 지면 바꾸지 않고 지금 상태를 409로
+        const r = store.decide(String(b.project), cur.rid || cur.id, { ok: !!b.ok, note: String(b.note || '').slice(0, 300), a: 'user(web)' });
+        if (!r.ok) return json(res, 409, { error: 'already', id: r.ap.id, st: r.ap.st, by: r.ap.by, decidedAt: r.ap.decidedAt });
+        json(res, 200, { ok: true, id: r.ap.id, st: r.ap.st });
+      } catch (e) {
+        // 결정 잠금을 끝내 못 잡음 → 충돌로(다시 누르면 됨). 그 밖의 서버 오류는 500
+        if (e instanceof store.LockBusy) return json(res, 409, { error: 'busy', retry: true, message: e.message });
+        json(res, 500, { error: String(e.message) });
+      }
     });
     return;
   }
